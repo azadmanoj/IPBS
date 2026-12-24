@@ -11,7 +11,7 @@
     "embedded-postgres": "18.7.0-beta.19"
   },
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   },
   "scripts": {
     "dev:api": "npm run start:dev -w @ipbs/api",
