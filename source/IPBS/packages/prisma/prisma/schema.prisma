@@ -1,0 +1,2059 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────────── Enums ─────────────────────────────
+
+enum BusType {
+  SEATER
+  SLEEPER
+  SEATER_SLEEPER
+}
+
+enum SeatType {
+  SEATER
+  SLEEPER_SINGLE
+  SLEEPER_DOUBLE
+}
+
+enum Deck {
+  LOWER
+  UPPER
+}
+
+/// Persisted state of a seat on a specific trip. Expired LOCKED rows are
+/// treated as available by the booking engine and swept by a scheduled job.
+enum TripSeatStatus {
+  AVAILABLE
+  LOCKED
+  BOOKED
+  BLOCKED
+  /// Held back from online sale for a named party / agent; only staff can sell it (offline booking) or release it.
+  RESERVED
+}
+
+enum ScheduleKind {
+  ONCE
+  DAILY
+  WEEKLY
+  CUSTOM
+}
+
+enum ScheduleStatus {
+  ACTIVE
+  PAUSED
+  CANCELLED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  CANCELLATION_REQUESTED
+  CANCELLED
+  COMPLETED
+  EXPIRED
+  FAILED
+}
+
+enum PaymentStatus {
+  CREATED
+  SUCCESS
+  FAILED
+  REFUNDED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum DiscountType {
+  PERCENT
+  FLAT
+}
+
+enum NotificationChannel {
+  IN_APP
+  EMAIL
+  SMS
+  PUSH
+}
+
+enum OtpPurpose {
+  LOGIN
+  REGISTER
+  PASSWORD_RESET
+}
+
+// ───────────────────────────── Identity ─────────────────────────────
+
+model Role {
+  id          String    @id @default(uuid()) @db.Uuid
+  name        String    @unique
+  description String?
+  /// System roles (SUPER_ADMIN, BUS_OWNER, …) cannot be deleted; custom roles are created by the Super Admin.
+  isSystem    Boolean   @default(false)
+  isActive    Boolean   @default(true)
+  /// PLATFORM roles see everything they have permission for; OWNER roles are always limited to their own owner's data.
+  scope       RoleScope @default(PLATFORM)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  users           User[]
+  rolePermissions RolePermission[]
+  ownerStaff      OwnerStaff[]
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  email        String   @unique
+  phone        String?  @unique
+  passwordHash String
+  roleId       String   @db.Uuid
+  isActive     Boolean  @default(true)
+  fcmToken     String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  role                Role                 @relation(fields: [roleId], references: [id])
+  bookings            Booking[]
+  notifications       Notification[]
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  otpCodes            OtpCode[]
+  ownerStaff          OwnerStaff?
+  agentBookings       Booking[]            @relation("AgentBookings")
+  auditLogs           AuditLog[]
+
+  @@index([roleId])
+}
+
+model RefreshToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Architecture-ready OTP storage; delivery provider is pluggable (see OTP_PROVIDER).
+model OtpCode {
+  id         String     @id @default(uuid()) @db.Uuid
+  userId     String?    @db.Uuid
+  target     String // phone or email
+  purpose    OtpPurpose
+  codeHash   String
+  attempts   Int        @default(0)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([target, purpose])
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+// ───────────────────────────── Network ─────────────────────────────
+
+model City {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  state       String
+  countryCode String?
+  timezone    String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  routesFrom Route[] @relation("RouteSource")
+  routesTo   Route[] @relation("RouteDestination")
+}
+
+model Route {
+  id                String   @id @default(uuid()) @db.Uuid
+  sourceCityId      String   @db.Uuid
+  destinationCityId String   @db.Uuid
+  distanceKm        Int
+  durationMinutes   Int
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  sourceCity      City             @relation("RouteSource", fields: [sourceCityId], references: [id])
+  destinationCity City             @relation("RouteDestination", fields: [destinationCityId], references: [id])
+  boardingPoints  BoardingPoint[]
+  droppingPoints  DroppingPoint[]
+  trips           Trip[]
+  schedules       TripSchedule[]
+  coupons         Coupon[]
+  agreements      OwnerAgreement[]
+
+  @@unique([sourceCityId, destinationCityId])
+  @@index([destinationCityId])
+}
+
+model BoardingPoint {
+  id            String   @id @default(uuid()) @db.Uuid
+  routeId       String   @db.Uuid
+  name          String
+  address       String
+  landmark      String?
+  latitude      Decimal? @db.Decimal(9, 6)
+  longitude     Decimal? @db.Decimal(9, 6)
+  /// Minutes after trip departure time at which the bus reaches this point.
+  offsetMinutes Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  route    Route     @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([routeId])
+}
+
+model DroppingPoint {
+  id            String   @id @default(uuid()) @db.Uuid
+  routeId       String   @db.Uuid
+  name          String
+  address       String
+  landmark      String?
+  latitude      Decimal? @db.Decimal(9, 6)
+  longitude     Decimal? @db.Decimal(9, 6)
+  /// Minutes before trip arrival time at which the bus reaches this point (0 = final stop).
+  offsetMinutes Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  route    Route     @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  bookings Booking[]
+
+  @@index([routeId])
+}
+
+// ───────────────────────────── Fleet ─────────────────────────────
+
+model SeatLayout {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  totalSeats  Int
+  totalBerths Int
+  /// Grid size per deck, used by the UI to render the layout.
+  rows        Int
+  columns     Int
+  /// null = shared platform layout; otherwise private to that owner.
+  ownerId     String?  @db.Uuid
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner BusOwner? @relation(fields: [ownerId], references: [id])
+  seats BusSeat[]
+  buses Bus[]
+
+  @@index([ownerId])
+}
+
+model BusSeat {
+  id         String   @id @default(uuid()) @db.Uuid
+  layoutId   String   @db.Uuid
+  seatNumber String
+  deck       Deck     @default(LOWER)
+  seatType   SeatType
+  /// 0-based grid position within the deck.
+  rowIndex   Int
+  colIndex   Int
+  /// Double berths span two columns.
+  colSpan    Int      @default(1)
+  rowSpan    Int      @default(1)
+  /// Free-form seat category used by pricing rules (e.g. WINDOW, PREMIUM, LADIES).
+  category   String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  layout    SeatLayout @relation(fields: [layoutId], references: [id], onDelete: Cascade)
+  tripSeats TripSeat[]
+
+  @@unique([layoutId, seatNumber])
+  @@index([layoutId, deck])
+}
+
+model Bus {
+  id                 String   @id @default(uuid()) @db.Uuid
+  ownerId            String   @db.Uuid
+  registrationNumber String   @unique
+  name               String
+  busType            BusType
+  isAc               Boolean  @default(true)
+  seatLayoutId       String   @db.Uuid
+  amenities          String[] @default([])
+  isActive           Boolean  @default(true)
+  /// A bus becomes operational (trips, sales) only once the platform has approved it.
+  approvalStatus     BusApprovalStatus @default(PENDING_APPROVAL)
+  approvedByUserId   String?  @db.Uuid
+  approvedAt         DateTime?
+  rejectionReason    String?
+  createdByUserId    String?  @db.Uuid
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  owner        BusOwner               @relation(fields: [ownerId], references: [id])
+  seatLayout   SeatLayout             @relation(fields: [seatLayoutId], references: [id])
+  trips        Trip[]
+  schedules    TripSchedule[]
+  documents    BusDocument[]
+  maintenance  MaintenanceSchedule[]
+  expenses     Expense[]
+  transactions FinancialTransaction[]
+  agreements   OwnerAgreement[]
+
+  @@index([seatLayoutId])
+  @@index([ownerId])
+  @@index([approvalStatus])
+}
+
+enum BusApprovalStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+}
+
+model Driver {
+  id            String   @id @default(uuid()) @db.Uuid
+  ownerId       String   @db.Uuid
+  name          String
+  phone         String   @unique
+  licenseNumber String   @unique
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  owner       BusOwner         @relation(fields: [ownerId], references: [id])
+  trips       Trip[]
+  assignments TripAssignment[]
+
+  @@index([ownerId])
+}
+
+model Conductor {
+  id        String   @id @default(uuid()) @db.Uuid
+  ownerId   String   @db.Uuid
+  name      String
+  phone     String   @unique
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner       BusOwner         @relation(fields: [ownerId], references: [id])
+  trips       Trip[]
+  assignments TripAssignment[]
+
+  @@index([ownerId])
+}
+
+// ───────────────────────────── Trips ─────────────────────────────
+
+enum TripChangeKind {
+  CANCEL
+  RESCHEDULE
+}
+
+/// An owner's request to cancel or move a trip that already has bookings; the platform decides.
+model TripChangeRequest {
+  id                 String          @id @default(uuid()) @db.Uuid
+  tripId             String          @db.Uuid
+  ownerId            String          @db.Uuid
+  kind               TripChangeKind
+  status             ApprovalStatus  @default(PENDING)
+  newDepartureTime   DateTime?
+  newArrivalTime     DateTime?
+  reason             String
+  requestedByUserId  String?         @db.Uuid
+  decidedByUserId    String?         @db.Uuid
+  decidedAt          DateTime?
+  decisionNote       String?
+  createdAt          DateTime        @default(now())
+
+  trip  Trip     @relation(fields: [tripId], references: [id])
+  owner BusOwner @relation(fields: [ownerId], references: [id])
+
+  @@index([ownerId, status])
+  @@index([tripId])
+}
+
+model Trip {
+  id                String   @id @default(uuid()) @db.Uuid
+  ownerId           String   @db.Uuid
+  busId             String   @db.Uuid
+  routeId           String   @db.Uuid
+  journeyDate       DateTime @db.Date
+  departureTime     DateTime
+  arrivalTime       DateTime
+  seaterFare        Decimal  @default(0) @db.Decimal(10, 2)
+  sleeperSingleFare Decimal  @default(0) @db.Decimal(10, 2)
+  sleeperDoubleFare Decimal  @default(0) @db.Decimal(10, 2)
+  driverId          String?  @db.Uuid
+  conductorId       String?  @db.Uuid
+  isActive          Boolean  @default(true)
+  /// Recurring schedule this trip was generated from (null = created one-off).
+  scheduleId        String?  @db.Uuid
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  schedule     TripSchedule?          @relation(fields: [scheduleId], references: [id])
+  owner        BusOwner               @relation(fields: [ownerId], references: [id])
+  bus          Bus                    @relation(fields: [busId], references: [id])
+  route        Route                  @relation(fields: [routeId], references: [id])
+  driver       Driver?                @relation(fields: [driverId], references: [id])
+  conductor    Conductor?             @relation(fields: [conductorId], references: [id])
+  seats        TripSeat[]
+  bookings     Booking[]
+  assignments  TripAssignment[]
+  changeRequests TripChangeRequest[]
+  expenses     Expense[]
+  transactions FinancialTransaction[]
+  agreements   OwnerAgreement[]
+
+  @@unique([busId, departureTime])
+  @@index([ownerId, journeyDate])
+  @@index([routeId, journeyDate, isActive])
+  @@index([journeyDate])
+  @@index([driverId])
+  @@index([conductorId])
+  @@index([scheduleId])
+}
+
+/// A recurrence pattern that generates trips. Generated trips are ordinary Trip rows (each with its own seat inventory and fares).
+model TripSchedule {
+  id                String         @id @default(uuid()) @db.Uuid
+  ownerId           String         @db.Uuid
+  busId             String         @db.Uuid
+  routeId           String         @db.Uuid
+  name              String
+  kind              ScheduleKind
+  startDate         DateTime       @db.Date
+  endDate           DateTime?      @db.Date
+  /// WEEKLY: 0 (Sunday) – 6 (Saturday).
+  daysOfWeek        Int[]
+  /// CUSTOM / ONCE: explicit dates.
+  customDates       DateTime[]     @db.Date
+  /// Departure wall-clock time ("HH:mm") in `timezone`.
+  departureLocal    String
+  durationMinutes   Int
+  /// IANA zone the wall-clock time is read in (snapshotted from configuration when the schedule was created).
+  timezone          String
+  seaterFare        Decimal        @default(0) @db.Decimal(10, 2)
+  sleeperSingleFare Decimal        @default(0) @db.Decimal(10, 2)
+  sleeperDoubleFare Decimal        @default(0) @db.Decimal(10, 2)
+  driverId          String?        @db.Uuid
+  conductorId       String?        @db.Uuid
+  status            ScheduleStatus @default(ACTIVE)
+  /// Latest date trips have been generated up to (inclusive).
+  generatedThrough  DateTime?      @db.Date
+  createdByUserId   String?        @db.Uuid
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  owner BusOwner @relation(fields: [ownerId], references: [id])
+  bus   Bus      @relation(fields: [busId], references: [id])
+  route Route    @relation(fields: [routeId], references: [id])
+  trips Trip[]
+
+  @@index([ownerId, status])
+  @@index([busId])
+}
+
+model TripSeat {
+  id             String         @id @default(uuid()) @db.Uuid
+  tripId         String         @db.Uuid
+  busSeatId      String         @db.Uuid
+  seatNumber     String
+  /// Price snapshot taken when the trip is created.
+  price          Decimal        @db.Decimal(10, 2)
+  status         TripSeatStatus @default(AVAILABLE)
+  lockExpiresAt  DateTime?
+  lockedByUserId String?        @db.Uuid
+  /// Booking currently holding (LOCKED) or owning (BOOKED) the seat.
+  bookingId      String?        @db.Uuid
+  blockReason    String?
+  /// Who a RESERVED seat is held for (agent / party name) and until when (null = until released).
+  reservedFor    String?
+  reservedUntil  DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  trip       Trip        @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  busSeat    BusSeat     @relation(fields: [busSeatId], references: [id])
+  booking    Booking?    @relation("SeatHolder", fields: [bookingId], references: [id], onDelete: SetNull)
+  passengers Passenger[]
+
+  @@unique([tripId, busSeatId])
+  @@unique([tripId, seatNumber])
+  @@index([tripId, status])
+  @@index([status, lockExpiresAt])
+  @@index([bookingId])
+  @@index([busSeatId])
+}
+
+// ───────────────────────────── Bookings & payments ─────────────────────────────
+
+model Coupon {
+  id           String        @id @default(uuid()) @db.Uuid
+  code         String        @unique
+  description  String?
+  discountType DiscountType
+  value        Decimal       @db.Decimal(10, 2)
+  maxDiscount  Decimal?      @db.Decimal(10, 2)
+  minAmount    Decimal?      @db.Decimal(10, 2)
+  validFrom    DateTime?
+  validTo      DateTime?
+  usageLimit   Int?
+  usedCount    Int           @default(0)
+  isActive     Boolean       @default(true)
+  /// null = platform coupon; otherwise only valid for that owner's trips.
+  ownerId      String?       @db.Uuid
+  /// Who bears the discount in the ledger.
+  fundedBy     CouponFunding @default(PLATFORM)
+  /// Redemptions allowed per customer (live bookings count; cancelled ones free the use). null = unlimited.
+  perUserLimit Int?
+  /// null = valid on every route; otherwise only on that route.
+  routeId      String?       @db.Uuid
+  createdByUserId String?    @db.Uuid
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  owner    BusOwner? @relation(fields: [ownerId], references: [id])
+  route    Route?    @relation(fields: [routeId], references: [id])
+  bookings Booking[]
+  @@index([ownerId])
+}
+
+model Booking {
+  id                 String        @id @default(uuid()) @db.Uuid
+  pnr                String        @unique
+  ownerId            String        @db.Uuid
+  source             BookingSource @default(ONLINE)
+  /// Staff/agent who created an admin, offline, walk-in or agent booking.
+  agentUserId        String?       @db.Uuid
+  currency           String        @default("INR")
+  amountPaid         Decimal       @default(0) @db.Decimal(10, 2)
+  userId             String        @db.Uuid
+  tripId             String        @db.Uuid
+  boardingPointId    String        @db.Uuid
+  droppingPointId    String        @db.Uuid
+  status             BookingStatus @default(PENDING)
+  baseFare           Decimal       @db.Decimal(10, 2)
+  taxes              Decimal       @db.Decimal(10, 2)
+  convenienceFee     Decimal       @db.Decimal(10, 2)
+  discount           Decimal       @default(0) @db.Decimal(10, 2)
+  totalAmount        Decimal       @db.Decimal(10, 2)
+  couponId           String?       @db.Uuid
+  contactName        String
+  contactPhone       String
+  contactEmail       String
+  /// Seat locks (and the pending booking) expire at this instant.
+  lockExpiresAt      DateTime
+  confirmedAt        DateTime?
+  cancelledAt        DateTime?
+  cancellationReason String?
+  /// Client supplied key making "create booking" retries safe.
+  idempotencyKey     String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+
+  user              User                   @relation(fields: [userId], references: [id])
+  trip              Trip                   @relation(fields: [tripId], references: [id])
+  boardingPoint     BoardingPoint          @relation(fields: [boardingPointId], references: [id])
+  droppingPoint     DroppingPoint          @relation(fields: [droppingPointId], references: [id])
+  coupon            Coupon?                @relation(fields: [couponId], references: [id])
+  passengers        Passenger[]
+  payments          Payment[]
+  refunds           Refund[]
+  refundRequests    RefundRequest[]
+  heldSeats         TripSeat[]             @relation("SeatHolder")
+  owner             BusOwner               @relation(fields: [ownerId], references: [id])
+  agentUser         User?                  @relation("AgentBookings", fields: [agentUserId], references: [id])
+  priceSnapshot     BookingPriceSnapshot?
+  transactions      FinancialTransaction[]
+  financialPostings FinancialPosting[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([ownerId, status])
+  @@index([userId, status])
+  @@index([tripId, status])
+  @@index([status, lockExpiresAt])
+  @@index([createdAt])
+  @@index([agentUserId])
+  @@index([couponId])
+}
+
+model Passenger {
+  id         String   @id @default(uuid()) @db.Uuid
+  bookingId  String   @db.Uuid
+  tripSeatId String   @db.Uuid
+  seatNumber String
+  name       String
+  age        Int
+  gender     Gender
+  mobile     String
+  email      String
+  fare       Decimal  @db.Decimal(10, 2)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  booking  Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  tripSeat TripSeat @relation(fields: [tripSeatId], references: [id])
+
+  @@unique([bookingId, tripSeatId])
+  @@index([bookingId])
+  @@index([name])
+  @@index([tripSeatId])
+}
+
+model Payment {
+  id                String        @id @default(uuid()) @db.Uuid
+  bookingId         String        @db.Uuid
+  provider          String // razorpay | mock
+  providerOrderId   String        @unique
+  providerPaymentId String?       @unique
+  signature         String?
+  amount            Decimal       @db.Decimal(10, 2)
+  currency          String        @default("INR")
+  status            PaymentStatus @default(CREATED)
+  failureReason     String?
+  rawPayload        Json?
+  paidAt            DateTime?
+  method            PaymentMethod @default(ONLINE)
+  kind              PaymentKind   @default(FULL)
+  /// Gateway/processing fee charged to the platform for this payment.
+  gatewayFee        Decimal       @default(0) @db.Decimal(10, 2)
+  recordedByUserId  String?       @db.Uuid
+  /// Last time the gateway was asked about this payment (delayed-confirmation sweep).
+  lastCheckedAt     DateTime?
+  checkAttempts     Int           @default(0)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  booking           Booking                @relation(fields: [bookingId], references: [id])
+  refunds           Refund[]
+  refundRequests    RefundRequest[]
+  transactions      FinancialTransaction[]
+  financialPostings FinancialPosting[]
+
+  @@index([bookingId])
+  @@index([status, createdAt])
+}
+
+model Refund {
+  id               String       @id @default(uuid()) @db.Uuid
+  paymentId        String       @db.Uuid
+  bookingId        String       @db.Uuid
+  amount           Decimal      @db.Decimal(10, 2)
+  status           RefundStatus @default(PENDING)
+  providerRefundId String?      @unique
+  reason           String?
+  processedAt      DateTime?
+  /// Slab / percentage / configuration used to compute this refund.
+  calculation      Json?
+  /// Makes issuing the same refund twice a no-op (automatic flows and approved refund requests each use their own key).
+  idempotencyKey   String?      @unique
+  failureReason    String?
+  lastCheckedAt    DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  payment           Payment                @relation(fields: [paymentId], references: [id])
+  booking           Booking                @relation(fields: [bookingId], references: [id])
+  transactions      FinancialTransaction[]
+  financialPostings FinancialPosting[]
+  request           RefundRequest?
+
+  @@index([paymentId])
+  @@index([bookingId])
+}
+
+model Notification {
+  id        String              @id @default(uuid()) @db.Uuid
+  userId    String?             @db.Uuid
+  channel   NotificationChannel @default(IN_APP)
+  title     String
+  body      String
+  data      Json?
+  readAt    DateTime?
+  sentAt    DateTime?
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@index([createdAt])
+}
+
+// ═════════════════════════════════════════════════════════════════════
+// Platform evolution: tenancy, configuration, agreements, pricing, finance
+// ═════════════════════════════════════════════════════════════════════
+
+enum RoleScope {
+  PLATFORM
+  OWNER
+}
+
+enum ConfigScope {
+  GLOBAL
+  OWNER
+  ROUTE
+  BUS
+  TRIP
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum OwnerType {
+  INDIVIDUAL
+  BUSINESS
+}
+
+enum OwnerStatus {
+  /// Legacy value from the platform foundation; new owners use DRAFT → PENDING_APPROVAL. Existing rows are migrated.
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  /// Legacy value; treated like INACTIVE (blocked) by the application.
+  TERMINATED
+  DRAFT
+  PENDING_APPROVAL
+  REJECTED
+  INACTIVE
+}
+
+enum AgreementScope {
+  OWNER
+  ROUTE
+  BUS
+  TRIP
+}
+
+enum OwnerChangeKind {
+  /// Legal name, type, PAN, GSTIN of an already approved owner.
+  PROFILE_SENSITIVE
+  BANK_ACCOUNT_ADD
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum AgreementStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  EXPIRED
+  TERMINATED
+  REJECTED
+}
+
+enum AgreementComponentType {
+  PERCENTAGE_COMMISSION
+  FIXED_PER_BOOKING
+  FIXED_PER_TICKET
+  MONTHLY_SUBSCRIPTION
+  REGISTRATION_FEE
+  REVENUE_SHARE
+  PROFIT_SHARE
+  CUSTOM
+}
+
+enum CalculationBasis {
+  TICKET_FARE
+  BOOKING_TOTAL
+  NET_OF_DISCOUNT
+  NET_REVENUE
+  PROFIT
+  FIXED
+}
+
+enum PaymentFrequency {
+  PER_BOOKING
+  PER_TICKET
+  DAILY
+  WEEKLY
+  FORTNIGHTLY
+  MONTHLY
+  QUARTERLY
+  YEARLY
+  ONE_TIME
+}
+
+enum RefundTreatment {
+  REVERSE_FULL
+  REVERSE_PROPORTIONAL
+  RETAIN
+}
+
+enum PricingStackMode {
+  /// Applied together with other matching rules (in priority order).
+  STACK
+  /// If matched, no lower-priority rule is evaluated.
+  EXCLUSIVE
+}
+
+enum PricingConditionField {
+  DAY_OF_WEEK
+  IS_WEEKEND
+  IS_HOLIDAY
+  DATE_RANGE
+  ADVANCE_DAYS
+  OCCUPANCY_PERCENT
+  SEAT_TYPE
+  DECK
+  SEAT_CATEGORY
+  BUS_TYPE
+  IS_AC
+  ROUTE_ID
+  BOARDING_POINT_ID
+  DROPPING_POINT_ID
+  DEPARTURE_HOUR
+  SEAT_COUNT
+}
+
+enum PricingOperator {
+  EQ
+  NE
+  IN
+  NOT_IN
+  GTE
+  LTE
+  BETWEEN
+}
+
+enum PricingActionType {
+  ADD_PERCENT
+  SUBTRACT_PERCENT
+  ADD_AMOUNT
+  SUBTRACT_AMOUNT
+  SET_PRICE
+  MULTIPLY
+}
+
+enum ExpenseKind {
+  EXPENSE
+  INCOME
+}
+
+enum ExpenseStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum FinancialTxnKind {
+  TICKET_COLLECTION
+  REFUND
+  PLATFORM_COMMISSION
+  REGISTRATION_FEE
+  SUBSCRIPTION_FEE
+  EXPENSE
+  INCOME
+  STAFF_PAYMENT
+  SETTLEMENT_PAYOUT
+  ADJUSTMENT
+  REVERSAL
+}
+
+enum LedgerAccount {
+  CUSTOMER_COLLECTIONS
+  OWNER_PAYABLE
+  PLATFORM_REVENUE
+  TAX_PAYABLE
+  DISCOUNTS
+  GATEWAY_FEES
+  REFUNDS
+  OWNER_EXPENSES
+  OWNER_INCOME
+  BANK
+}
+
+/// What a financial posting finalises. Separate from the booking and payment statuses.
+enum FinancialPostingKind {
+  COLLECTION
+  REFUND
+  PROFIT_SHARE
+}
+
+enum FinancialPostingStatus {
+  /// Seen, not yet posted (or being retried).
+  PENDING
+  /// Ledger transaction written.
+  POSTED
+  /// Recoverable exception: the money event stands, the posting could not be completed (see failureCode).
+  FAILED
+  /// Nothing to allocate (duplicate / unconfirmed payment); informational.
+  NOT_APPLICABLE
+  /// Existed before financial finalisation: never posted automatically, handled by the controlled migration process.
+  LEGACY
+}
+
+enum EntryDirection {
+  DEBIT
+  CREDIT
+}
+
+enum SettlementStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  /// A payout has been initiated and awaits bank confirmation.
+  PAYOUT_PENDING
+  PAID
+  CANCELLED
+  /// The confirmed payout was returned by the bank; the amount is back on the owner's payable.
+  REVERSED
+}
+
+enum IntegrationType {
+  PAYMENT
+  SMS
+  WHATSAPP
+  EMAIL
+  MAPS
+  GPS
+  ACCOUNTING
+  INVOICE
+  ANALYTICS
+}
+
+enum BookingSource {
+  ONLINE
+  ADMIN
+  OFFLINE
+  WALK_IN
+  AGENT
+}
+
+enum PaymentMethod {
+  ONLINE
+  CASH
+  UPI
+  CARD
+  BANK_TRANSFER
+  CREDIT
+  OTHER
+}
+
+enum PaymentKind {
+  FULL
+  PARTIAL
+  BALANCE
+}
+
+enum CouponFunding {
+  PLATFORM
+  OWNER
+}
+
+enum StaffAssignmentRole {
+  DRIVER
+  CO_DRIVER
+  CONDUCTOR
+  HELPER
+}
+
+enum BusDocumentType {
+  INSURANCE
+  PERMIT
+  FITNESS
+  POLLUTION
+  REGISTRATION
+  OTHER
+}
+
+enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+// ───────────────────────────── RBAC ─────────────────────────────
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// e.g. "bookings.manage", "finance.report.view"
+  code        String   @unique
+  module      String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  rolePermissions RolePermission[]
+
+  @@index([module])
+}
+
+model RolePermission {
+  id           String   @id @default(uuid()) @db.Uuid
+  roleId       String   @db.Uuid
+  permissionId String   @db.Uuid
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+}
+
+// ───────────────────────────── Configuration engine ─────────────────────────────
+
+model PlatformConfiguration {
+  id             String      @id @default(uuid()) @db.Uuid
+  /// Key from the in-code catalog, e.g. "booking.seat_lock_minutes".
+  key            String
+  category       String
+  scopeType      ConfigScope @default(GLOBAL)
+  /// ownerId / routeId / busId / tripId depending on scopeType; null for GLOBAL.
+  scopeId        String?     @db.Uuid
+  /// Currently effective value (value of the latest APPROVED version).
+  value          Json?
+  isActive       Boolean     @default(true)
+  effectiveFrom  DateTime    @default(now())
+  effectiveTo    DateTime?
+  /// true = explicitly defer to the next lower-precedence level instead of overriding.
+  inherit        Boolean     @default(false)
+  /// On a GLOBAL row: false locks the value so lower scopes cannot override it.
+  allowOverride  Boolean     @default(true)
+  currentVersion Int         @default(0)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  versions ConfigurationVersion[]
+
+  @@unique([key, scopeType, scopeId, effectiveFrom])
+  @@index([key, scopeType, scopeId])
+  @@index([category])
+}
+
+model ConfigurationVersion {
+  id               String         @id @default(uuid()) @db.Uuid
+  configurationId  String         @db.Uuid
+  version          Int
+  value            Json?
+  inherit          Boolean        @default(false)
+  /// GLOBAL only: lock flag proposed together with this value.
+  allowOverride    Boolean?
+  isActive         Boolean        @default(true)
+  effectiveFrom    DateTime
+  effectiveTo      DateTime?
+  status           ApprovalStatus @default(APPROVED)
+  reason           String
+  changedByUserId  String?        @db.Uuid
+  approvedByUserId String?        @db.Uuid
+  decidedAt        DateTime?
+  decisionNote     String?
+  createdAt        DateTime       @default(now())
+
+  configuration PlatformConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)
+
+  @@unique([configurationId, version])
+  @@index([status])
+}
+
+// ───────────────────────────── Owners ─────────────────────────────
+
+model BusOwner {
+  id                 String             @id @default(uuid()) @db.Uuid
+  code               String             @unique
+  type               OwnerType          @default(INDIVIDUAL)
+  legalName          String
+  displayName        String
+  status             OwnerStatus        @default(DRAFT)
+  taxId              String?
+  registrationNumber String?
+  email              String?
+  phone              String?
+  addressLine        String?
+  city               String?
+  state              String?
+  countryCode        String?
+  verificationStatus VerificationStatus @default(PENDING)
+  verifiedAt         DateTime?
+  verifiedByUserId   String?            @db.Uuid
+  onboardedAt        DateTime?
+  suspendedAt        DateTime?
+  suspensionReason   String?
+  suspendedByUserId  String?            @db.Uuid
+  /// Primary contact person (further contacts live in OwnerContact).
+  contactPerson      String?
+  postalCode         String?
+  /// Cities / regions the owner operates in (free text, validated for length only).
+  operatingLocations String[]           @default([])
+  /// PAN and GSTIN are encrypted at rest (AES-256-GCM); only the last 4 characters are stored in clear for masked display.
+  panEnc             String?
+  panLast4           String?
+  gstinEnc           String?
+  gstinLast4         String?
+  /// Visible to platform users only – never returned to the owner.
+  internalNotes      String?
+  createdByUserId    String?            @db.Uuid
+  updatedByUserId    String?            @db.Uuid
+  submittedByUserId  String?            @db.Uuid
+  submittedAt        DateTime?
+  approvedByUserId   String?            @db.Uuid
+  approvedAt         DateTime?
+  rejectedAt         DateTime?
+  rejectionReason    String?
+  /// Platform-operated fleet (the pre-existing IPBS buses).
+  isPlatformOwned    Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  contacts              OwnerContact[]
+  bankAccounts          OwnerBankAccount[]
+  documents             OwnerDocument[]
+  staff                 OwnerStaff[]
+  agreements            OwnerAgreement[]
+  buses                 Bus[]
+  tripChangeRequests    TripChangeRequest[]
+  schedules             TripSchedule[]
+  drivers               Driver[]
+  conductors            Conductor[]
+  trips                 Trip[]
+  bookings              Booking[]
+  layouts               SeatLayout[]
+  coupons               Coupon[]
+  pricingRules          PricingRule[]
+  expenses              Expense[]
+  categories            ExpenseCategory[]
+  settlements           OwnerSettlement[]
+  ledger                OwnerLedger[]
+  transactions          FinancialTransaction[]
+  auditLogs             AuditLog[]
+  notificationTemplates NotificationTemplate[]
+  integrations          IntegrationProvider[]
+  statusHistory         OwnerStatusHistory[]
+  changeRequests        OwnerChangeRequest[]
+  financialPostings     FinancialPosting[]
+  adjustmentRequests    AdjustmentRequest[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+/// Append-only record of every owner status transition (approval history).
+model OwnerStatusHistory {
+  id          String       @id @default(uuid()) @db.Uuid
+  ownerId     String       @db.Uuid
+  fromStatus  OwnerStatus?
+  toStatus    OwnerStatus
+  action      String
+  reason      String?
+  actorUserId String?      @db.Uuid
+  createdAt   DateTime     @default(now())
+
+  owner BusOwner @relation(fields: [ownerId], references: [id])
+
+  @@index([ownerId, createdAt])
+}
+
+/// Sensitive changes to an approved owner (legal identity, new bank account) wait here for an independent approver.
+model OwnerChangeRequest {
+  id                String          @id @default(uuid()) @db.Uuid
+  ownerId           String          @db.Uuid
+  kind              OwnerChangeKind
+  status            ApprovalStatus  @default(PENDING)
+  /// Full requested values, AES-256-GCM encrypted JSON (may contain PAN / account numbers).
+  payloadEnc        String
+  /// Masked, human-readable description of the change (safe to display).
+  summary           Json
+  reason            String?
+  requestedByUserId String?         @db.Uuid
+  decidedByUserId   String?         @db.Uuid
+  decidedAt         DateTime?
+  decisionNote      String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  owner BusOwner @relation(fields: [ownerId], references: [id])
+
+  @@index([ownerId, status])
+}
+
+model OwnerContact {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @db.Uuid
+  name        String
+  designation String?
+  email       String?
+  phone       String?
+  isPrimary   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  owner BusOwner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId])
+}
+
+model OwnerBankAccount {
+  id                 String             @id @default(uuid()) @db.Uuid
+  ownerId            String             @db.Uuid
+  accountHolderName  String
+  bankName           String
+  /// AES-256-GCM encrypted; plain value is never stored or returned unless explicitly permitted.
+  accountNumberEnc   String
+  accountLast4       String
+  ifscOrSwift        String
+  isPrimary          Boolean            @default(false)
+  verificationStatus VerificationStatus @default(PENDING)
+  isActive           Boolean            @default(true)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  owner       BusOwner          @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  settlements OwnerSettlement[]
+
+  @@index([ownerId])
+}
+
+model OwnerDocument {
+  id               String             @id @default(uuid()) @db.Uuid
+  ownerId          String             @db.Uuid
+  type             String
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  /// Relative path inside the private storage directory – never exposed to clients.
+  storagePath      String
+  status           VerificationStatus @default(PENDING)
+  uploadedByUserId String?            @db.Uuid
+  verifiedByUserId String?            @db.Uuid
+  verifiedAt       DateTime?
+  rejectionReason  String?
+  expiresOn        DateTime?
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  owner BusOwner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, type])
+}
+
+model OwnerStaff {
+  id        String   @id @default(uuid()) @db.Uuid
+  ownerId   String   @db.Uuid
+  userId    String   @unique @db.Uuid
+  roleId    String   @db.Uuid
+  title     String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner BusOwner @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  user  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role  Role     @relation(fields: [roleId], references: [id])
+
+  @@index([ownerId])
+  @@index([roleId])
+}
+
+// ───────────────────────────── Commercial agreements ─────────────────────────────
+
+model OwnerAgreement {
+  id                 String          @id @default(uuid()) @db.Uuid
+  ownerId            String          @db.Uuid
+  /// Agreement name.
+  title              String
+  description        String?
+  status             AgreementStatus @default(DRAFT)
+  currentVersion     Int             @default(0)
+  /// What the agreement covers. Immutable after creation – a different scope is a different agreement.
+  scopeType          AgreementScope  @default(OWNER)
+  routeId            String?         @db.Uuid
+  busId              String?         @db.Uuid
+  tripId             String?         @db.Uuid
+  createdByUserId    String?         @db.Uuid
+  terminatedAt       DateTime?
+  terminatedByUserId String?         @db.Uuid
+  terminationReason  String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  owner     BusOwner            @relation(fields: [ownerId], references: [id])
+  route     Route?              @relation(fields: [routeId], references: [id], onDelete: Restrict)
+  bus       Bus?                @relation(fields: [busId], references: [id], onDelete: Restrict)
+  trip      Trip?               @relation(fields: [tripId], references: [id], onDelete: Restrict)
+  versions  AgreementVersion[]
+  documents AgreementDocument[]
+
+  @@index([ownerId, status])
+  @@index([ownerId, scopeType])
+  @@index([routeId])
+  @@index([busId])
+  @@index([tripId])
+}
+
+model AgreementVersion {
+  id                String          @id @default(uuid()) @db.Uuid
+  agreementId       String          @db.Uuid
+  version           Int
+  status            AgreementStatus @default(DRAFT)
+  effectiveFrom     DateTime
+  effectiveTo       DateTime?
+  currency          String
+  /// Settlement rules: frequency, hold days, minimum payout, etc.
+  settlementTerms   Json
+  notes             String?
+  changeReason      String
+  createdByUserId   String?         @db.Uuid
+  approvedByUserId  String?         @db.Uuid
+  approvedAt        DateTime?
+  acceptedAt        DateTime?
+  acceptedByUserId  String?         @db.Uuid
+  submittedByUserId String?         @db.Uuid
+  submittedAt       DateTime?
+  rejectedByUserId  String?         @db.Uuid
+  rejectedAt        DateTime?
+  rejectionReason   String?
+  createdAt         DateTime        @default(now())
+
+  agreement  OwnerAgreement       @relation(fields: [agreementId], references: [id], onDelete: Cascade)
+  components AgreementComponent[]
+  documents  AgreementDocument[]
+
+  @@unique([agreementId, version])
+  @@index([status, effectiveFrom])
+}
+
+model AgreementComponent {
+  id              String                 @id @default(uuid()) @db.Uuid
+  versionId       String                 @db.Uuid
+  label           String
+  type            AgreementComponentType
+  basis           CalculationBasis
+  /// Percentage (0-100) for percentage/share types.
+  rate            Decimal?               @db.Decimal(9, 4)
+  /// Fixed amount for fixed/subscription/registration types.
+  amount          Decimal?               @db.Decimal(12, 2)
+  minAmount       Decimal?               @db.Decimal(12, 2)
+  maxAmount       Decimal?               @db.Decimal(12, 2)
+  /// Tax codes (from tax.rules) applicable on this component.
+  taxCodes        String[]               @default([])
+  frequency       PaymentFrequency
+  refundTreatment RefundTreatment        @default(REVERSE_PROPORTIONAL)
+  description     String?
+  sortOrder       Int                    @default(0)
+
+  version AgreementVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+
+  @@index([versionId])
+}
+
+model AgreementDocument {
+  id               String   @id @default(uuid()) @db.Uuid
+  agreementId      String   @db.Uuid
+  /// Optional: the version the document supports (e.g. the signed copy of version 2).
+  versionId        String?  @db.Uuid
+  type             String
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  /// Relative path inside the private storage directory – never exposed to clients.
+  storagePath      String
+  uploadedByUserId String?  @db.Uuid
+  createdAt        DateTime @default(now())
+
+  agreement OwnerAgreement    @relation(fields: [agreementId], references: [id])
+  version   AgreementVersion? @relation(fields: [versionId], references: [id])
+
+  @@index([agreementId])
+}
+
+// ───────────────────────────── Pricing ─────────────────────────────
+
+model PricingRule {
+  id               String           @id @default(uuid()) @db.Uuid
+  name             String
+  description      String?
+  /// null = platform-wide rule; otherwise limited to that owner's trips.
+  ownerId          String?          @db.Uuid
+  scopeType        ConfigScope      @default(GLOBAL)
+  scopeId          String?          @db.Uuid
+  priority         Int              @default(100)
+  stackMode        PricingStackMode @default(STACK)
+  isActive         Boolean          @default(true)
+  status           ApprovalStatus   @default(APPROVED)
+  effectiveFrom    DateTime?
+  effectiveTo      DateTime?
+  createdByUserId  String?          @db.Uuid
+  approvedByUserId String?          @db.Uuid
+  /// Version within the lineage. Editing an APPROVED rule creates version n+1 (PENDING) and leaves this one live until it is approved.
+  version          Int              @default(1)
+  /// First version of the lineage (null on version 1 itself).
+  rootRuleId       String?          @db.Uuid
+  supersedesId     String?          @db.Uuid
+  supersededAt     DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  supersedes   PricingRule?           @relation("RuleVersions", fields: [supersedesId], references: [id])
+  supersededBy PricingRule[]          @relation("RuleVersions")
+  owner      BusOwner?              @relation(fields: [ownerId], references: [id])
+  conditions PricingRuleCondition[]
+  actions    PricingRuleAction[]
+
+  @@index([ownerId, isActive])
+  @@index([scopeType, scopeId])
+  @@index([rootRuleId])
+}
+
+model PricingRuleCondition {
+  id       String                @id @default(uuid()) @db.Uuid
+  ruleId   String                @db.Uuid
+  field    PricingConditionField
+  operator PricingOperator
+  value    Json
+
+  rule PricingRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@index([ruleId])
+}
+
+model PricingRuleAction {
+  id     String            @id @default(uuid()) @db.Uuid
+  ruleId String            @db.Uuid
+  type   PricingActionType
+  value  Decimal           @db.Decimal(12, 4)
+  /// Optional absolute cap on the amount this action may add/remove per seat.
+  cap    Decimal?          @db.Decimal(12, 2)
+  label  String?
+
+  rule PricingRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@index([ruleId])
+}
+
+model Holiday {
+  id         String   @id @default(uuid()) @db.Uuid
+  date       DateTime @db.Date
+  name       String
+  /// Optional region filter (country/state code); null = applies everywhere.
+  regionCode String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([date, regionCode])
+}
+
+model BookingPriceSnapshot {
+  id             String   @id @default(uuid()) @db.Uuid
+  bookingId      String   @unique @db.Uuid
+  currency       String
+  baseFare       Decimal  @db.Decimal(12, 2)
+  /// Per-seat breakdown: base price, each applied rule and its effect, final price.
+  seats          Json
+  rulesApplied   Json
+  discount       Json
+  taxes          Json
+  fees           Json
+  totalAmount    Decimal  @db.Decimal(12, 2)
+  /// Configuration values (tax rules, fee, etc.) resolved when the price was computed.
+  configSnapshot Json
+  createdAt      DateTime @default(now())
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+}
+
+// ───────────────────────────── Finance ─────────────────────────────
+
+model ExpenseCategory {
+  id        String      @id @default(uuid()) @db.Uuid
+  code      String
+  name      String
+  kind      ExpenseKind @default(EXPENSE)
+  /// null = platform-wide category available to everyone.
+  ownerId   String?     @db.Uuid
+  isSystem  Boolean     @default(false)
+  isActive  Boolean     @default(true)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  owner    BusOwner? @relation(fields: [ownerId], references: [id])
+  expenses Expense[]
+
+  @@unique([code, ownerId])
+  @@index([kind])
+}
+
+model Expense {
+  id               String        @id @default(uuid()) @db.Uuid
+  ownerId          String        @db.Uuid
+  busId            String?       @db.Uuid
+  tripId           String?       @db.Uuid
+  categoryId       String        @db.Uuid
+  amount           Decimal       @db.Decimal(12, 2)
+  currency         String
+  incurredOn       DateTime      @db.Date
+  description      String?
+  payee            String?
+  status           ExpenseStatus @default(DRAFT)
+  createdByUserId  String?       @db.Uuid
+  approvedByUserId String?       @db.Uuid
+  decidedAt        DateTime?
+  rejectionReason  String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  owner        BusOwner               @relation(fields: [ownerId], references: [id])
+  bus          Bus?                   @relation(fields: [busId], references: [id])
+  trip         Trip?                  @relation(fields: [tripId], references: [id])
+  category     ExpenseCategory        @relation(fields: [categoryId], references: [id])
+  transactions FinancialTransaction[]
+  receipts     ExpenseReceipt[]
+
+  @@index([ownerId, incurredOn])
+  @@index([busId])
+  @@index([tripId])
+  @@index([categoryId])
+}
+
+/// Immutable business event. Corrections are made with REVERSAL transactions, never edits.
+model FinancialTransaction {
+  id              String           @id @default(uuid()) @db.Uuid
+  kind            FinancialTxnKind
+  description     String
+  ownerId         String?          @db.Uuid
+  busId           String?          @db.Uuid
+  tripId          String?          @db.Uuid
+  bookingId       String?          @db.Uuid
+  paymentId       String?          @db.Uuid
+  refundId        String?          @db.Uuid
+  expenseId       String?          @db.Uuid
+  settlementId    String?          @db.Uuid
+  categoryId      String?          @db.Uuid
+  currency        String
+  occurredAt      DateTime         @default(now())
+  /// Guarantees exactly-once posting for retried events.
+  idempotencyKey  String           @unique
+  reversalOfId    String?          @unique @db.Uuid
+  /// Agreement version, rates and amounts used – preserved for audit.
+  snapshot        Json?
+  createdByUserId String?          @db.Uuid
+  createdAt       DateTime         @default(now())
+
+  owner      BusOwner?                  @relation(fields: [ownerId], references: [id])
+  bus        Bus?                       @relation(fields: [busId], references: [id])
+  trip       Trip?                      @relation(fields: [tripId], references: [id])
+  booking    Booking?                   @relation(fields: [bookingId], references: [id])
+  payment    Payment?                   @relation(fields: [paymentId], references: [id])
+  refund     Refund?                    @relation(fields: [refundId], references: [id])
+  expense    Expense?                   @relation(fields: [expenseId], references: [id])
+  settlement OwnerSettlement?           @relation(fields: [settlementId], references: [id])
+  reversalOf FinancialTransaction?      @relation("Reversal", fields: [reversalOfId], references: [id])
+  reversedBy FinancialTransaction?      @relation("Reversal")
+  lines      FinancialTransactionLine[]
+  ledger     OwnerLedger[]
+
+  @@index([ownerId, occurredAt])
+  @@index([bookingId])
+  @@index([tripId])
+  @@index([busId])
+  @@index([kind, occurredAt])
+  @@index([paymentId])
+  @@index([refundId])
+  @@index([settlementId])
+  @@index([expenseId])
+}
+
+model FinancialTransactionLine {
+  id            String         @id @default(uuid()) @db.Uuid
+  transactionId String         @db.Uuid
+  account       LedgerAccount
+  direction     EntryDirection
+  amount        Decimal        @db.Decimal(14, 2)
+  ownerId       String?        @db.Uuid
+  memo          String?
+
+  transaction FinancialTransaction @relation(fields: [transactionId], references: [id])
+
+  @@index([transactionId])
+  @@index([account, ownerId])
+}
+
+/// Financial-finalisation state of one money event (a payment's collection, a refund, a profit-share period).
+/// Payments and bookings keep their own statuses; a failure here never changes them and is always retryable.
+model FinancialPosting {
+  id             String                 @id @default(uuid()) @db.Uuid
+  /// Stable identity of the event: `payment:<id>:collection`, `refund:<id>`, `profit-share:<version>:<component>:<period>`.
+  sourceKey      String                 @unique
+  kind           FinancialPostingKind
+  status         FinancialPostingStatus @default(PENDING)
+  ownerId        String?                @db.Uuid
+  bookingId      String?                @db.Uuid
+  paymentId      String?                @db.Uuid
+  refundId       String?                @db.Uuid
+  transactionId  String?                @db.Uuid
+  failureCode    String?
+  failureMessage String?
+  attempts       Int                    @default(0)
+  lastAttemptAt  DateTime?
+  /// Earliest time the scheduler retries a FAILED posting (exponential back-off); manual retries ignore it.
+  nextRetryAt    DateTime?
+  postedAt       DateTime?
+  note           String?
+  createdAt      DateTime               @default(now())
+  updatedAt      DateTime               @updatedAt
+
+  owner   BusOwner? @relation(fields: [ownerId], references: [id])
+  booking Booking?  @relation(fields: [bookingId], references: [id])
+  payment Payment?  @relation(fields: [paymentId], references: [id])
+  refund  Refund?   @relation(fields: [refundId], references: [id])
+
+  @@index([status, nextRetryAt])
+  @@index([ownerId, status])
+  @@index([bookingId])
+  @@index([paymentId])
+  @@index([refundId])
+}
+
+/// Per-owner statement: positive amount = platform owes owner, negative = owner owes platform.
+model OwnerLedger {
+  id            String   @id @default(uuid()) @db.Uuid
+  ownerId       String   @db.Uuid
+  transactionId String   @db.Uuid
+  entryType     String
+  description   String
+  amount        Decimal  @db.Decimal(14, 2)
+  balanceAfter  Decimal  @db.Decimal(14, 2)
+  currency      String
+  /// Entry is not eligible for settlement before this instant (settlement hold).
+  availableOn   DateTime
+  occurredAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  owner       BusOwner              @relation(fields: [ownerId], references: [id])
+  transaction FinancialTransaction  @relation(fields: [transactionId], references: [id])
+  settledIn   SettlementLedgerLink?
+
+  @@index([ownerId, occurredAt])
+  @@index([ownerId, availableOn])
+  @@index([transactionId])
+}
+
+model OwnerSettlement {
+  id               String           @id @default(uuid()) @db.Uuid
+  ownerId          String           @db.Uuid
+  periodStart      DateTime
+  periodEnd        DateTime
+  currency         String
+  grossCollections Decimal          @db.Decimal(14, 2)
+  commission       Decimal          @db.Decimal(14, 2)
+  taxes            Decimal          @db.Decimal(14, 2)
+  refunds          Decimal          @db.Decimal(14, 2)
+  expensesDeducted Decimal          @db.Decimal(14, 2)
+  adjustments      Decimal          @db.Decimal(14, 2)
+  netPayable       Decimal          @db.Decimal(14, 2)
+  status           SettlementStatus @default(DRAFT)
+  frequency        String
+  /// Owner + period (+ version) – makes creating the same settlement twice a no-op.
+  idempotencyKey   String           @unique
+  bankAccountId    String?          @db.Uuid
+  paymentReference String?
+  createdByUserId  String?          @db.Uuid
+  approvedByUserId String?          @db.Uuid
+  approvedAt       DateTime?
+  paidAt           DateTime?
+  notes            String?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  owner        BusOwner               @relation(fields: [ownerId], references: [id])
+  bankAccount  OwnerBankAccount?      @relation(fields: [bankAccountId], references: [id])
+  links        SettlementLedgerLink[]
+  transactions FinancialTransaction[]
+  payouts      SettlementPayout[]
+
+  @@index([ownerId, periodStart])
+  @@index([status])
+}
+
+/// Marks which ledger entries were included in which settlement (ledger rows themselves are immutable).
+model SettlementLedgerLink {
+  id            String @id @default(uuid()) @db.Uuid
+  settlementId  String @db.Uuid
+  ledgerEntryId String @unique @db.Uuid
+
+  settlement  OwnerSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  ledgerEntry OwnerLedger     @relation(fields: [ledgerEntryId], references: [id])
+
+  @@index([settlementId])
+}
+
+// ───────────────────────────── Audit, integrations, templates ─────────────────────────────
+
+/// Append-only. Who changed what, when and why.
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @db.Uuid
+  actorRole   String?
+  action      String
+  entityType  String
+  entityId    String?
+  ownerId     String?  @db.Uuid
+  before      Json?
+  after       Json?
+  reason      String?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  actor User?     @relation(fields: [actorUserId], references: [id])
+  owner BusOwner? @relation(fields: [ownerId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([actorUserId, createdAt])
+  @@index([ownerId, createdAt])
+  @@index([createdAt])
+}
+
+model IntegrationProvider {
+  id          String          @id @default(uuid()) @db.Uuid
+  type        IntegrationType
+  /// Adapter key in code, e.g. "mock", "razorpay", "console".
+  providerKey String
+  name        String
+  isEnabled   Boolean         @default(false)
+  isDefault   Boolean         @default(false)
+  /// null = platform provider; otherwise the owner's own account.
+  ownerId     String?         @db.Uuid
+  /// Non-secret settings only. Secrets are read from environment variables, never stored here.
+  settings    Json?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  owner BusOwner? @relation(fields: [ownerId], references: [id])
+
+  @@unique([type, providerKey, ownerId])
+  @@index([type, isEnabled])
+}
+
+model NotificationTemplate {
+  id        String              @id @default(uuid()) @db.Uuid
+  code      String
+  channel   NotificationChannel
+  locale    String
+  subject   String?
+  body      String
+  isActive  Boolean             @default(true)
+  ownerId   String?             @db.Uuid
+  createdAt DateTime            @default(now())
+  updatedAt DateTime            @updatedAt
+
+  owner BusOwner? @relation(fields: [ownerId], references: [id])
+
+  @@unique([code, channel, locale, ownerId])
+}
+
+// ───────────────────────────── Fleet operations ─────────────────────────────
+
+model TripAssignment {
+  id          String              @id @default(uuid()) @db.Uuid
+  tripId      String              @db.Uuid
+  role        StaffAssignmentRole
+  driverId    String?             @db.Uuid
+  conductorId String?             @db.Uuid
+  createdAt   DateTime            @default(now())
+
+  trip      Trip       @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  driver    Driver?    @relation(fields: [driverId], references: [id])
+  conductor Conductor? @relation(fields: [conductorId], references: [id])
+
+  @@index([tripId])
+  @@index([driverId])
+  @@index([conductorId])
+}
+
+model BusDocument {
+  id          String          @id @default(uuid()) @db.Uuid
+  busId       String          @db.Uuid
+  type        BusDocumentType
+  number      String?
+  issuedOn    DateTime?       @db.Date
+  expiresOn   DateTime?       @db.Date
+  fileName    String?
+  storagePath String?
+  notes       String?
+  /// Platform review of the document (owners submit, the platform verifies).
+  status           VerificationStatus @default(PENDING)
+  reviewedByUserId String?            @db.Uuid
+  reviewedAt       DateTime?
+  rejectionReason  String?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  bus Bus @relation(fields: [busId], references: [id], onDelete: Cascade)
+
+  @@index([busId, type])
+  @@index([expiresOn])
+}
+
+model MaintenanceSchedule {
+  id              String            @id @default(uuid()) @db.Uuid
+  busId           String            @db.Uuid
+  title           String
+  description     String?
+  status          MaintenanceStatus @default(SCHEDULED)
+  dueOn           DateTime          @db.Date
+  /// When set, completing the task schedules the next one this many days later.
+  repeatEveryDays Int?
+  completedOn     DateTime?         @db.Date
+  cost            Decimal?          @db.Decimal(12, 2)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  bus Bus @relation(fields: [busId], references: [id], onDelete: Cascade)
+
+  @@index([busId, status])
+  @@index([dueOn])
+}
+
+
+// ───────────────────────── Phase 5: payments, settlements, reconciliation ─────────────────────────
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  FAILED
+}
+
+/// Every provider callback is recorded once (provider + event id) before it is processed – duplicates and replays are no-ops.
+model PaymentWebhookEvent {
+  id          String             @id @default(uuid()) @db.Uuid
+  provider    String
+  eventId     String
+  eventType   String
+  payloadHash String
+  status      WebhookEventStatus @default(RECEIVED)
+  attempts    Int                @default(1)
+  error       String?
+  paymentId   String?            @db.Uuid
+  refundId    String?            @db.Uuid
+  receivedAt  DateTime           @default(now())
+  processedAt DateTime?
+
+  @@unique([provider, eventId])
+  @@index([status, receivedAt])
+  @@index([paymentId])
+}
+
+enum RefundRequestStatus {
+  PENDING_APPROVAL
+  PROCESSED
+  /// Approved, but the gateway refund failed; the request can be retried.
+  FAILED
+  REJECTED
+  CANCELLED
+}
+
+/// Partial / goodwill / manual refund that needs an independent approver before any money moves.
+model RefundRequest {
+  id                String              @id @default(uuid()) @db.Uuid
+  bookingId         String              @db.Uuid
+  paymentId         String              @db.Uuid
+  ownerId           String?             @db.Uuid
+  amount            Decimal             @db.Decimal(10, 2)
+  reason            String
+  status            RefundRequestStatus @default(PENDING_APPROVAL)
+  requestedByUserId String              @db.Uuid
+  decidedByUserId   String?             @db.Uuid
+  decidedAt         DateTime?
+  decisionNote      String?
+  refundId          String?             @unique @db.Uuid
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  booking Booking @relation(fields: [bookingId], references: [id])
+  payment Payment @relation(fields: [paymentId], references: [id])
+  refund  Refund? @relation(fields: [refundId], references: [id])
+
+  @@index([bookingId])
+  @@index([status, createdAt])
+  @@index([ownerId, status])
+  @@index([paymentId])
+}
+
+enum PayoutStatus {
+  INITIATED
+  CONFIRMED
+  FAILED
+  REVERSED
+}
+
+/// The bank-side record of paying a settlement. A settlement is PAID only through a CONFIRMED payout.
+model SettlementPayout {
+  id                String       @id @default(uuid()) @db.Uuid
+  settlementId      String       @db.Uuid
+  ownerId           String       @db.Uuid
+  amount            Decimal      @db.Decimal(14, 2)
+  currency          String
+  status            PayoutStatus @default(INITIATED)
+  method            String
+  /// Bank transfer reference (UTR) – supplied at confirmation, unique across payouts.
+  reference         String?      @unique
+  /// Masked destination (holder, bank, last4, IFSC) as it was when the payout was initiated.
+  bankSnapshot      Json
+  initiatedByUserId String       @db.Uuid
+  confirmedByUserId String?      @db.Uuid
+  confirmedAt       DateTime?
+  paidOn            DateTime?
+  failedAt          DateTime?
+  failureReason     String?
+  reversedAt        DateTime?
+  reversalReason    String?
+  reversedByUserId  String?      @db.Uuid
+  transactionId     String?      @unique @db.Uuid
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+
+  settlement OwnerSettlement @relation(fields: [settlementId], references: [id])
+
+  @@index([settlementId, status])
+  @@index([ownerId, status])
+}
+
+model ExpenseReceipt {
+  id               String   @id @default(uuid()) @db.Uuid
+  expenseId        String   @db.Uuid
+  ownerId          String   @db.Uuid
+  fileName         String
+  mimeType         String
+  sizeBytes        Int
+  sha256           String
+  storagePath      String
+  uploadedByUserId String   @db.Uuid
+  createdAt        DateTime @default(now())
+
+  expense Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+
+  @@index([expenseId])
+  @@index([ownerId])
+}
+
+enum ReconExceptionStatus {
+  OPEN
+  ADJUSTMENT_PENDING
+  RESOLVED
+  WAIVED
+}
+
+/// A mismatch found by the reconciliation scan. Resolved only through repair, an approved adjustment, or a documented waiver.
+model ReconciliationException {
+  id               String               @id @default(uuid()) @db.Uuid
+  /// kind + subject – one row per distinct problem however often the scan sees it.
+  fingerprint      String               @unique
+  kind             String
+  severity         String
+  ownerId          String?              @db.Uuid
+  bookingId        String?              @db.Uuid
+  paymentId        String?              @db.Uuid
+  refundId         String?              @db.Uuid
+  settlementId     String?              @db.Uuid
+  transactionId    String?              @db.Uuid
+  expectedAmount   Decimal?             @db.Decimal(14, 2)
+  actualAmount     Decimal?             @db.Decimal(14, 2)
+  message          String
+  details          Json?
+  status           ReconExceptionStatus @default(OPEN)
+  firstSeenAt      DateTime             @default(now())
+  lastSeenAt       DateTime             @default(now())
+  resolvedAt       DateTime?
+  resolvedByUserId String?              @db.Uuid
+  resolutionNote   String?
+  autoResolved     Boolean              @default(false)
+
+  adjustments AdjustmentRequest[]
+
+  @@index([status, severity])
+  @@index([ownerId, status])
+  @@index([kind, status])
+}
+
+enum AdjustmentRequestStatus {
+  PENDING_APPROVAL
+  POSTED
+  REJECTED
+}
+
+/// Maker-checker wrapper around `PostingService.postAdjustment`: nothing is posted until an independent approver accepts it.
+model AdjustmentRequest {
+  id                String                  @id @default(uuid()) @db.Uuid
+  ownerId           String                  @db.Uuid
+  exceptionId       String?                 @db.Uuid
+  direction         String
+  amount            Decimal                 @db.Decimal(14, 2)
+  reason            String
+  bookingId         String?                 @db.Uuid
+  status            AdjustmentRequestStatus @default(PENDING_APPROVAL)
+  requestedByUserId String                  @db.Uuid
+  decidedByUserId   String?                 @db.Uuid
+  decidedAt         DateTime?
+  decisionNote      String?
+  transactionId     String?                 @unique @db.Uuid
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  owner     BusOwner                 @relation(fields: [ownerId], references: [id])
+  exception ReconciliationException? @relation(fields: [exceptionId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([ownerId, status])
+  @@index([exceptionId])
+}

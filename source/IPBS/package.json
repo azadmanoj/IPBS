@@ -1,0 +1,31 @@
+{
+  "name": "ipbs",
+  "version": "0.1.0",
+  "private": true,
+  "description": "IPBS – Indore Pune Bus Service booking platform",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "devDependencies": {
+    "embedded-postgres": "18.7.0-beta.19"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev:api": "npm run start:dev -w @ipbs/api",
+    "dev:all": "node scripts/dev-all.mjs",
+    "dev:web": "npm run dev -w @ipbs/customer-web",
+    "dev:admin": "npm run dev -w @ipbs/admin-web",
+    "build": "npm run build -w @ipbs/shared-types && npm run build -w @ipbs/api && npm run build -w @ipbs/customer-web && npm run build -w @ipbs/admin-web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:generate": "npm run generate -w @ipbs/prisma",
+    "db:migrate": "npm run migrate:dev -w @ipbs/prisma",
+    "db:deploy": "npm run migrate:deploy -w @ipbs/prisma",
+    "db:seed": "npm run seed -w @ipbs/prisma",
+    "db:reset": "npm run migrate:reset -w @ipbs/prisma",
+    "db:local": "node scripts/local-postgres.mjs"
+  }
+}
