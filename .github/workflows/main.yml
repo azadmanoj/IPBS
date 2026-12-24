@@ -1,0 +1,29 @@
+name: Extract IPBS ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p source
+          unzip -o IPBS.zip -d source
+          find source -type d \( -name .git -o -name node_modules \) -prune -exec rm -rf {} +
+          find source -type f -name '.env*' ! -name '.env.example' -delete
+
+      - name: Commit extracted files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source
+          git diff --cached --quiet || git commit -m "Extract IPBS source code"
+          git push
