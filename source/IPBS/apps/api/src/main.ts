@@ -15,7 +15,7 @@ async function bootstrap() {
   app.enableShutdownHooks();
 
   const config = app.get<ConfigService<Env, true>>(ConfigService);
-  const port = config.get('API_PORT', { infer: true });
+  const port = Number(process.env.PORT) || config.get('API_PORT', { infer: true });
   await app.listen(port);
   const prefix = config.get('API_GLOBAL_PREFIX', { infer: true });
   new Logger('Bootstrap').log(`IPBS API listening on http://localhost:${port}/${prefix}/v1${docs ? ` (docs: /${prefix}/docs)` : ''}`);
