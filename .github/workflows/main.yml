@@ -16,7 +16,7 @@ jobs:
       - name: Extract ZIP
         run: |
           mkdir -p source
-          unzip -o IPBS.zip -d source
+          unzip -o ipbs.zip -d source
           find source -type d \( -name .git -o -name node_modules \) -prune -exec rm -rf {} +
           find source -type f -name '.env*' ! -name '.env.example' -delete
 
