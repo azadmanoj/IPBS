@@ -26,6 +26,7 @@
           "db:deploy": "npm run migrate:deploy -w @ipbs/prisma",
           "db:seed": "npm run seed -w @ipbs/prisma",
           "db:reset": "npm run migrate:reset -w @ipbs/prisma",
-          "db:local": "node scripts/local-postgres.mjs"
+          "db:local": "node scripts/local-postgres.mjs",
+          "create-admin": "npm run create-admin -w @ipbs/prisma --"
     }
 }

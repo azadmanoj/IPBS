@@ -15,7 +15,8 @@
     "seed": "tsx prisma/seed.ts",
     "studio": "prisma studio",
     "validate": "prisma validate",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "create-admin": "tsx prisma/create-admin.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
