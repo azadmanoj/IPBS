@@ -2,8 +2,8 @@ services:
   - type: web
     name: ipbs-api
     runtime: node
-    buildCommand: npm ci && npm run db:generate && npm run build
-    startCommand: npm start -w @ipbs/api
+    buildCommand: cd source/IPBS && npm ci && npm run db:generate && npm run build
+    startCommand: cd source/IPBS && npm start -w @ipbs/api
     healthCheckPath: /api/v1/health/ready
     envVars:
       - key: NODE_ENV
