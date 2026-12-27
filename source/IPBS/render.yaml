@@ -1,4 +1,5 @@
 services:
+  # Backend API Service
   - type: web
     name: ipbs-api
     runtime: node
@@ -20,11 +21,36 @@ services:
       - key: DATA_ENCRYPTION_KEY
         generateValue: true
       - key: CORS_ORIGINS
-        sync: false
+        value: https://ipbs-customer-website.onrender.com,https://ipbs-admin-dashboard.onrender.com
       - key: WEB_BASE_URL
-        sync: false
+        value: https://ipbs-customer-website.onrender.com
+      - key: API_PORT
+        value: 3000
+
+  # Customer Website (React SPA)
+  - type: web
+    name: ipbs-customer-website
+    runtime: node
+    rootDir: source/IPBS
+    buildCommand: npm ci && npm run build -w @ipbs/customer-web
+    startCommand: npx serve -s apps/customer-web/dist -l 3000
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+  # Admin Dashboard (React SPA)
+  - type: web
+    name: ipbs-admin-dashboard
+    runtime: node
+    rootDir: source/IPBS
+    buildCommand: npm ci && npm run build -w @ipbs/admin-web
+    startCommand: npx serve -s apps/admin-web/dist -l 3000
+    envVars:
+      - key: NODE_ENV
+        value: production
 
 databases:
   - name: ipbs-db
     databaseName: ipbs
+    databaseUser: ipbs
     plan: free
